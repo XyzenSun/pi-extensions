@@ -124,8 +124,8 @@ pi-mctx 是一个**纯手动**的上下文管理工具集, 提供两个互补操
 **执行流程**:
 
 1. 解析参数, 非法参数直接报错; `--minbytes` 仅覆盖本次筛选阈值, 未指定时沿用加载后的配置值。`ctx.waitForIdle()` 等待 agent 空闲 (保证 buildContextEntries 快照一致)
-2. 取 `ctx.sessionManager.buildContextEntries()` (compaction-aware: 只拿当前还在上下文里的消息, 已被压缩掉的不再处理)
-3. 逐条按 §3.6 判定"合格", 得到候选列表 (保持原始顺序)
+2. 取 `ctx.sessionManager.buildSessionProjection()` 标准投影 (compaction 与 context_edit 已应用, messages 即当前模型可见内容; 投影不经过扩展请求钩子, 看到的仍是 sink 占位符替换前的全文)
+3. 逐条按 §3.6 判定"合格", 得到候选列表 (保持原始顺序); 写盘与 obs 回读的均为投影后的有效内容 (快照规则 D29)
 4. `--keep N`: 目标状态语义 —— 执行后保证「最近 N 条候选可见, 其余已沉」。保留尾部的已沉条目删文件 + 移出集合恢复全文, 使「先全沉再 --keep」与重复执行都得到正确且幂等的结果
 5. 对每个目标: 写文件 → Set.add(id) (已存在则幂等跳过)
 6. `ctx.ui.notify` 报告: 下沉条数 / 合格条数 / 保留条数
@@ -138,6 +138,7 @@ pi-mctx 是一个**纯手动**的上下文管理工具集, 提供两个互补操
 
 ```
 message.role === "toolResult"
+且 message 取自 buildSessionProjection 标准投影 (context_edit 替换/省略的内容以有效内容为准)
 且 message.content 全为 text 块 (纯文本结果)
 且 Buffer.byteLength(text, "utf8") >= minBytes (命令 --minbytes 优先, 其次配置 sink.minBytes, 默认 2048)
 且 message.toolName !== "obs"        # 防止"读回来的内容又被沉"的套娃
@@ -201,13 +202,13 @@ pi.on("context", (event, ctx) => {
   │
   ├─ 前置检查: 仅 TUI 模式 / 已选模型 / 分支非空 / waitForIdle 等待空闲
   │
-  ├─ ① 收集: getBranch() → 处理 compaction entry
-  │     (旧格式 firstKeptEntryId / 新格式 retainedTail 两种都要兼容)
-  │     输入 = 历史摘要 + 保留消息 + 之后的全部消息
-  │     注意: 输入为 session 原文, 不应用 sink 投影 (见 §5.1)
+  ├─ ① 收集: buildSessionProjection() 标准投影
+  │     (compaction 与 context_edit 由宿主应用, 无需自行处理新旧格式)
+  │     输入 = 摘要 + 保留消息 + 之后全部可见消息
+  │     注意: 投影不经过扩展请求钩子, 看到的仍是 sink 占位符替换前的全文 (见 §5.1)
   │
   ├─ ② 序列化: convertToLlm + serializeConversation
-  │     (tool result 自动截 2000 字符, 含 thinking, 图片天然跳过)
+  │     (tool result 自动截 2000 字符, thinking 省略, 图片天然跳过)
   │
   ├─ ③ 文件清单: 遍历 toolCall 块
   │     read/grep/find/ls → 读集, edit/write → 改集
@@ -234,26 +235,26 @@ pi.on("context", (event, ctx) => {
 
 - 仅 TUI 模式; rpc/json/print 模式报错退出
 - 已选模型 (`ctx.model` 存在)
-- 分支非空 (无可总结内容时提示退出)
+- 可见内容非空 (无可总结内容时提示退出)
 - `ctx.waitForIdle()` 等待 agent 空闲
 
 ### 4.3 输入收集
 
-- 数据源: `ctx.sessionManager.getBranch()`
-- compaction 兼容: 分支中若存在 compaction entry, 旧消息已被摘要替代, 不重复总结
-  - 旧格式: `firstKeptEntryId` 指向保留消息起点
-  - 新格式: `retainedTail` 直接内嵌保留消息
-- 最终输入 = 历史摘要 + 保留消息 + 之后的全部消息 (参考官方 handoff.ts 示例的收集模式, 补充 retainedTail 支持)
+- 数据源: `ctx.sessionManager.buildSessionProjection()` 标准投影 (pi 0.87+)
+- 投影已应用 compaction 与 context_edit: 旧消息被摘要替代后不再看到; 被替换/省略的内容以有效内容进入
+- 投影不经过扩展请求钩子 (含 sink 占位符替换): 拿到的是下沉前全文
+- 最终输入 = 摘要 (含 compaction 检查点) + 保留的可见消息 + 之后的全部消息
 
 ### 4.4 序列化
 
-复用公开导出 `convertToLlm` + `serializeConversation`。特性: tool result 序列化时截断到 2000 字符 (输入天然小于原上下文); thinking 默认包含; 图片跳过。
+复用公开导出 `convertToLlm` + `serializeConversation`。特性: tool result 序列化时截断到 2000 字符 (输入天然小于原上下文); thinking 省略 (pi 1.2.0 起, 重放的 thinking 多不在活上下文内); 图片跳过。
 
 ### 4.5 文件清单提取 (自实现)
 
 pi 内部有同款逻辑 (`extractFileOpsFromMessage` 等) 但未从包根导出, 不可依赖, 需自己复刻:
 
 - 遍历 assistant 消息的 toolCall 块 (sink 不修改 toolCall, 故已下沉结果不影响提取)
+- 补充提取 toolResult 的 `nestedCalls.calls` (pi 0.99+ codemode 经 ctx.executeTool 的嵌套调用; 超限被省略的 arguments 由宿主置空, 自然跳过)
 - 与 pi 内部 FileOperations 三集合结构对齐: read → 读集, write/edit → 改集 (grep/find/ls 的 path 常为目录或可选, 不提取)
 - 累积合并历史 compaction entry 的 `details` (readFiles/modifiedFiles)
 - 去重, 转为 cwd 相对路径
@@ -303,7 +304,7 @@ system prompt 要点:
 
 | # | 场景 | 定案 |
 |---|------|------|
-| 5.1 | `/mctx new` 总结输入 vs 已下沉结果 | **全文包含, 不应用 sink 投影**。理由: new 是清空前的最后一次总结, 一次性成本, 质量优先; sink 省的是每轮请求的持续成本, 两者目的不同。且 getBranch() 返回 session 原文, 天然满足, 零额外代码 |
+| 5.1 | `/mctx new` 总结输入 vs 已下沉结果 | **全文包含, 不应用 sink 投影**。理由: new 是清空前的最后一次总结, 一次性成本, 质量优先; sink 省的是每轮请求的持续成本, 两者目的不同。且 buildSessionProjection() 不经过扩展请求钩子, 天然满足。注意: 投影应用 context_edit/compaction, 取的是"当前有效内容", 不再是 session 原始记录 |
 | 5.2 | new 换会话后旧会话的 sink 文件 | 留在 `<tmpdir>/pi-mctx/<旧sessionId>/`, 新会话 sessionId 不同读不到。正确行为: 新会话需要的精华应在总结时蒸馏进 kickoff prompt, 不靠 obs 回读旧文件; tmpdir 自然回收 |
 | 5.3 | new 的总结调用与 context 钩子 | 总结走 `modelRegistry.complete()`, 不经过主循环 context 钩子, 与 sink 投影无干扰 |
 | 5.4 | sink 后再 new | 无顺序依赖, new 拿到的始终是 session 原文 |
@@ -381,6 +382,8 @@ pi-mctx/
 | 写文件 EEXIST | 视为已沉, 跳过 |
 | 写文件其它错误 | 记录 + 跳过该条, 其余继续 |
 | 读不存在 id | obs 报错, 不损坏状态 |
+| 结果被 context_edit 省略 | 投影不含它, 不进候选; 已沉文件与 obs 回读保留 (快照语义) |
+| 结果被 context_edit 替换 | 候选判定与写盘快照均按替换后的有效内容 |
 | tmpdir 被清理 | 重新 readdir 得空集 → 自动回滚为"未下沉" |
 | fork | 新 sessionId → 空目录 → 全文显示 |
 | compaction | session 未改; 旧消息不再出现在 context, 钩子自然不处理 |
@@ -428,6 +431,10 @@ pi-mctx/
 | D26 | 占位符稳定性 | 逐字节稳定 | 同一 id 每轮生成完全相同内容, 保护缓存 |
 | D27 | new 完成通知 | token 数 + 耗时, 不含费用 | 用户不需要费用统计; 模型配置的 cost 字段不可靠 (代理/免费配置返回 0) |
 | D28 | 文件清单 bash 盲区 | 清单 + 对话实证 | 机械提取只认 read/write/edit; bash 摸过的文件由 LLM 从对话原文补充, 禁止凭空编造 (实测日志验证 LLM 行为准确) |
+| D29 | 取材来源 | new/sink 改用 buildSessionProjection 标准投影 | 遵从 compaction 与 context_edit (pi 0.87+); 快照 = 下沉时刻有效内容; 投影不经过扩展钩子, sink 前全文天然保留 |
+| D30 | 请求投影钩子 | 保留现有 context 钩子 | context_with_system 需自行承担 system 保留责任, 收益不匹配; 仅补充 system 合并与缓存边界的文档说明 |
+| D31 | 下沉后内容变化检测 | 不做 | 宿主内置恢复仅写 null 省略, 无自动文本替换; 手动/快照/幂等语义不变, 重新下沉走 --undo |
+| D32 | 支持基准 | pi 1.4.0 | 不留旧版回退分支, 开发参考与验证均以 1.4.0 为准 |
 
 ## 10. 调研附录
 
@@ -435,7 +442,7 @@ pi-mctx/
 
 - `serializeConversation` / `convertToLlm`: 消息序列化 (new 用)
 - `BorderedLoader`: 加载动画组件 (含 abort signal, new 用)
-- `ctx.newSession()` / `ctx.waitForIdle()` / `ctx.getContextUsage()` / `ctx.sessionManager.buildContextEntries()` / `getBranch()`
+- `ctx.newSession()` / `ctx.waitForIdle()` / `ctx.getContextUsage()` / `ctx.sessionManager.buildSessionProjection()`
 - `ctx.modelRegistry.complete()`: 一次性 LLM 调用
 - `pi.on("context")`: 请求前消息投影 (sink 用)
 - `pi.registerTool()` / `pi.registerCommand()`
@@ -518,6 +525,8 @@ pi-mctx/
 - --keep N: 保留最近 N 条, 其余下沉; 先全沉再 --keep N 能正确恢复尾部 N 条 (目标状态幂等)
 - --minbytes N / --minbytes=N: 临时覆盖配置阈值, 不修改配置; 未指定时使用配置值, 配置缺失时兜底 2048 bytes
 - --minbytes: 缺值、零、负数、小数和非数值直接报错; 与 --keep 组合时按本次阈值筛选后保留尾部
+- context_edit: 被省略的结果不进候选; 被替换的内容按有效内容判定并写入快照
+- 快照: obs 回读 == 下沉时刻的有效内容, 不追踪原始记录或后续修改
 - --undo: 文件被删、集合清空、投影恢复全文 (钩子回到快路径)
 - 重启恢复: 模拟进程重启后 readdir 重建集合, 占位符仍生效
 - tmpdir 清理: 删除目录后 readdir 得空集, 全文恢复
@@ -527,8 +536,8 @@ pi-mctx/
 - 空会话: 提示退出, 不发起 LLM 调用
 - 总结调用失败: 报错, 旧会话原封不动
 - Esc 中止: 取消, 零影响
-- compaction 兼容: 旧格式 (firstKeptEntryId) 与新格式 (retainedTail) 会话都能正确收集
-- 文件清单: 从 toolCall 提取, 与历史 compaction details 累积合并
+- compaction 兼容: 旧格式 (firstKeptEntryId) 与新格式 (retainedTail) 会话都能正确收集 → 改为: 标准投影直接给出摘要 + 保留消息, 无需自行区分格式
+- 文件清单: 从 toolCall 与 nestedCalls 提取, 与历史 compaction details 累积合并
 - 生成后: 新会话编辑器草稿 == 生成的 prompt; parentSession 指向旧会话文件
 - 已下沉后执行 new: 总结输入为全文 (不应用投影)
 

@@ -1,11 +1,10 @@
 /**
- * /mctx new 命令逻辑: 收集分支 -> 序列化 -> 文件清单 -> 单次 LLM 蒸馏 -> 新会话草稿预填。
+ * /mctx new 命令逻辑: 取标准投影 -> 序列化 -> 文件清单 -> 单次 LLM 蒸馏 -> 新会话草稿预填。
  *
  * 失败语义 (设计文档 §4): 任何失败/中止只报错, 当前上下文零影响。
- * 总结输入为 session 原文, 不应用 sink 投影 (D13: 清空前最后一次总结,
- * 一次性成本质量优先; sink 省的是每轮请求的持续成本, 目的不同)。
+ * 总结输入为标准投影 buildSessionProjection() (compaction 与 context_edit 已应用);
+ * 投影不经过扩展请求钩子, 拿到的仍是 sink 占位符替换前的全文 (D13/D29)。
  */
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { uuidv7, type Message } from "@earendil-works/pi-ai";
 import {
   BorderedLoader,
@@ -13,7 +12,6 @@ import {
   serializeConversation,
   type CompactionEntry,
   type ExtensionCommandContext,
-  type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { dbg } from "./debug.ts";
 import { extractFileInventory, formatTouchedFiles, type CompactionFileDetails } from "./file-inventory.ts";
@@ -41,57 +39,6 @@ Rules:
 - Do not copy tool outputs verbatim; distill them.
 - Preserve critical decisions, constraints and preferences stated by the user.`;
 
-// 防御性读取 retainedTail: pi 0.85.1 的类型上尚无此字段, 但新格式 session
-// 会直接在 compaction entry 内嵌保留消息。存在时它是自包含检查点,
-// 优先于 firstKeptEntryId 回溯路径, 未来 pi 升级自动兼容。
-type RetainedTailCompaction = CompactionEntry & { retainedTail?: AgentMessage[] };
-
-function entryToMessage(entry: SessionEntry): AgentMessage | undefined {
-  if (entry.type === "message") return entry.message;
-  if (entry.type === "compaction") {
-    return {
-      role: "compactionSummary",
-      summary: entry.summary,
-      tokensBefore: entry.tokensBefore,
-      timestamp: new Date(entry.timestamp).getTime(),
-    };
-  }
-  return undefined;
-}
-
-function toMessages(entries: SessionEntry[]): AgentMessage[] {
-  return entries.map(entryToMessage).filter((message): message is AgentMessage => message !== undefined);
-}
-
-/**
- * 收集当前分支的消息。若分支上有 compaction entry, 旧消息已被摘要替代,
- * 不重复总结: 输入 = 历史摘要 + 保留消息 (retainedTail 或 firstKeptEntryId
- * 起的条目) + compaction 之后的全部消息。
- */
-export function collectBranchMessages(branch: SessionEntry[]): AgentMessage[] {
-  let compactionIndex = -1;
-  for (let i = branch.length - 1; i >= 0; i--) {
-    if (branch[i].type === "compaction") {
-      compactionIndex = i;
-      break;
-    }
-  }
-  if (compactionIndex < 0) {
-    return toMessages(branch);
-  }
-  const compaction = branch[compactionIndex] as RetainedTailCompaction;
-  const retainedTail = compaction.retainedTail;
-  let kept: AgentMessage[];
-  if (Array.isArray(retainedTail)) {
-    kept = retainedTail;
-  } else {
-    const firstKeptIndex = branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
-    kept = firstKeptIndex >= 0 ? toMessages(branch.slice(firstKeptIndex, compactionIndex)) : [];
-  }
-  const compactionMessage = entryToMessage(compaction) as AgentMessage;
-  return [compactionMessage, ...kept, ...toMessages(branch.slice(compactionIndex + 1))];
-}
-
 export async function runNewCommand(rawArgs: string, ctx: ExtensionCommandContext): Promise<void> {
   const startedAt = Date.now();
   const extraInstructions = rawArgs.trim();
@@ -110,11 +57,14 @@ export async function runNewCommand(rawArgs: string, ctx: ExtensionCommandContex
   // 等待 agent 空闲: 流式输出中途的分支快照不完整, 且运行中切换会话有竞态。
   await ctx.waitForIdle();
 
-  const branch = ctx.sessionManager.getBranch();
-  const messages = collectBranchMessages(branch);
-  dbg("new", "分支收集完成", { branchEntries: branch.length, messages: messages.length });
-  if (messages.length === 0) {
-    dbg("new", "分支无消息, 提前退出");
+  // 取标准投影: 遵从 compaction 与 context_edit, messages 即当前模型可见内容;
+  // 投影不经过扩展请求钩子, 拿到的仍是 sink 占位符替换前的全文 (D13/D29)。
+  const projection = ctx.sessionManager.buildSessionProjection();
+  const messages = projection.messages;
+  dbg("new", "投影收集完成", { entries: projection.entries.length, messages: messages.length });
+  // 投影可能只含 system 检查点 (空会话), 只有 system 视为无可总结内容。
+  if (!messages.some((message) => message.role !== "system")) {
+    dbg("new", "无可总结消息, 提前退出");
     ctx.ui.notify("mctx new: 当前会话没有可总结的内容", "warning");
     return;
   }
@@ -122,11 +72,14 @@ export async function runNewCommand(rawArgs: string, ctx: ExtensionCommandContex
   const conversationText = serializeConversation(convertToLlm(messages));
   dbg("new", "序列化完成", { chars: conversationText.length });
 
-  // 文件清单: 从 toolCall 机械提取 + 累积合并历史 compaction details。
+  // 文件清单: 顶层 toolCall + nestedCalls 机械提取 + 累积合并历史 compaction details。
   // sink 不修改 toolCall, 故已下沉结果不影响提取。
-  const compactionDetails = branch
-    .filter((entry): entry is CompactionEntry => entry.type === "compaction")
-    .map((entry) => (entry.details ?? {}) as CompactionFileDetails);
+  const compactionDetails: CompactionFileDetails[] = [];
+  for (const projected of projection.entries) {
+    if (projected.sourceEntry.type === "compaction") {
+      compactionDetails.push(((projected.sourceEntry as CompactionEntry).details ?? {}) as CompactionFileDetails);
+    }
+  }
   const inventory = extractFileInventory(messages, compactionDetails, ctx.cwd);
   const touchedFilesBlock = formatTouchedFiles(inventory);
   dbg("new", "文件清单区块", { touchedFilesBlock });

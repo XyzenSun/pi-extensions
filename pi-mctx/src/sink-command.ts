@@ -84,7 +84,7 @@ export async function runSinkCommand(
     return;
   }
 
-  // 等待 agent 空闲: 保证 buildContextEntries 快照与实际发给模型的请求一致。
+  // 等待 agent 空闲: 保证投影快照与实际发给模型的请求一致。
   await ctx.waitForIdle();
 
   const sessionId = ctx.sessionManager.getSessionId();
@@ -105,14 +105,14 @@ export async function runSinkCommand(
   rebindSession(sessionId);
   const sunkIds = getSunkIds();
 
-  // buildContextEntries 是 compaction-aware 的: 只拿当前还在上下文里的消息,
-  // 已被压缩掉的不再处理。
-  const entries = ctx.sessionManager.buildContextEntries();
+  // buildSessionProjection 是宿主的标准投影: 应用 compaction 与 context_edit,
+  // messages 即当前模型可见内容。投影不经过扩展请求钩子, 这里看到的仍是
+  // sink 占位符替换前的全文 (设计文档 D13)。快照规则 (D29): 写盘与 obs 回读的
+  // 都是下沉时刻的这份有效内容。
+  const projection = ctx.sessionManager.buildSessionProjection();
   const candidates: Array<{ id: string; toolName: string; bytes: number; text: string }> = [];
-  for (const entry of entries) {
-    if (entry.type !== "message") continue;
-    const message = entry.message;
-    if (!message || message.role !== "toolResult") continue;
+  for (const message of projection.messages) {
+    if (message.role !== "toolResult") continue;
     // 防套娃: obs 读回的结果不允许再被下沉。
     if (message.toolName === "obs") continue;
     const text = extractResultText(message.content);

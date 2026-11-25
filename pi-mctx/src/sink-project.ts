@@ -23,7 +23,7 @@ export function renderPlaceholder(template: string, id: string): string {
   return template.replace("{id}", id);
 }
 
-/** 投影主函数: 返回替换后的消息数组。未命中任何条目时原数组原样返回。 */
+/** 投影主函数: 返回替换后的消息数组。未命中时逐条消息引用保持不变 (pi 按引用判断无变化, 等价于 no-op)。 */
 export function projectSunkMessages(
   messages: AgentMessage[],
   sunkIds: ReadonlySet<string>,
