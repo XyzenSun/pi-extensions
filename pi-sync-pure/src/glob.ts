@@ -57,10 +57,7 @@ export function isPathAllowed(
   exclude: string[],
 ): { allowed: boolean; reason?: string } {
   const normalized = normalizePath(relativePath);
-  const segments = normalized.split("/");
-  if (segments.some((segment) => segment.startsWith(".") && segment !== ".gitignore")) {
-    return { allowed: false, reason: "隐藏文件默认不参与同步" };
-  }
+  // 隐藏文件与普通文件同等对待, 完全由 include/exclude 决定, 插件不做特殊规则。
   if (!include.some((pattern) => minimatch(normalized, pattern))) {
     return { allowed: false, reason: "不匹配任何 include 模式" };
   }
