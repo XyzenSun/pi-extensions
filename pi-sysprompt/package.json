@@ -1,0 +1,18 @@
+{
+  "name": "@xyzensun/pi-sysprompt",
+  "version": "0.1.0",
+  "description": "Switch pi system prompt presets without carrying AGENTS.md instructions into the active system prompt",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "author": "xyzensun",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XyzenSun/pi-extensions.git",
+    "directory": "pi-sysprompt"
+  },
+  "engines": { "node": ">=22.19.0" },
+  "files": ["index.ts", "presets.ts", "presets/", "README.md", "LICENSE"],
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
+}
