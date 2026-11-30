@@ -9,7 +9,7 @@ export default function (pi: ExtensionAPI) {
     // 会话替换或重新加载时先清空, 避免读取失败后沿用旧项目的内容.
     userPrompt = undefined;
     try {
-      userPrompt = await loadUserPrompt(ctx.cwd, getAgentDir(), ctx.isProjectTrusted());
+      userPrompt = await loadUserPrompt(ctx.cwd, getAgentDir());
       loadedAt = Date.now();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
