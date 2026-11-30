@@ -80,42 +80,45 @@ async function fileSnapshot(directory) {
 
 test("没有文件时不加载任何正文", async (t) => {
   const files = await fixture(t);
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, true), undefined);
+  assert.equal(await loadUserPrompt(files.cwd, files.agentDir), undefined);
 });
 
 test("全局文件保留 Markdown 和空白, 只移除 BOM", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, "\uFEFF# Preferences\n\n- 简短回答.\n");
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, true), "# Preferences\n\n- 简短回答.\n");
+  assert.equal(await loadUserPrompt(files.cwd, files.agentDir), "# Preferences\n\n- 简短回答.\n");
 });
 
 test("项目文件覆盖全局文件, 两份不合并", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, "Global preferences");
   await writeFile(files.projectFile, "Project preferences");
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, true), "Project preferences");
+  assert.equal(await loadUserPrompt(files.cwd, files.agentDir), "Project preferences");
 });
 
 test("空项目文件停用全局正文", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, "Global preferences");
   await writeFile(files.projectFile, "\uFEFF \n\t ");
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, true), undefined);
+  assert.equal(await loadUserPrompt(files.cwd, files.agentDir), undefined);
 });
 
 test("空全局文件不注入", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, " \n ");
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, true), undefined);
+  assert.equal(await loadUserPrompt(files.cwd, files.agentDir), undefined);
 });
 
-test("未受信任的项目不加载项目文件", async (t) => {
+test("未受信任的项目仍优先注入项目文件", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, "Global preferences");
+  const { runner } = await harness(t, files);
+  runner.bindCore({}, { isProjectTrusted: () => false });
   await writeFile(files.projectFile, "Project preferences");
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, false), "Global preferences");
-  await rm(files.globalFile);
-  assert.equal(await loadUserPrompt(files.cwd, files.agentDir, false), undefined);
+  await runner.emit({ type: "session_start", reason: "reload" });
+  const projected = await runner.emitContext([systemMessage(), userMessage("Current task")]);
+  assert.equal(promptCount(projected, "Project preferences"), 1);
+  assert.equal(promptCount(projected, "Global preferences"), 0);
 });
 
 test("不会向父目录查找项目文件", async (t) => {
@@ -124,14 +127,14 @@ test("不会向父目录查找项目文件", async (t) => {
   await writeFile(files.globalFile, "Global preferences");
   const nestedCwd = join(files.cwd, "nested");
   await mkdir(nestedCwd);
-  assert.equal(await loadUserPrompt(nestedCwd, files.agentDir, true), "Global preferences");
+  assert.equal(await loadUserPrompt(nestedCwd, files.agentDir), "Global preferences");
 });
 
 test("读取错误报告文件位置, 不静默回退全局文件", async (t) => {
   const files = await fixture(t);
   await writeFile(files.globalFile, "Global preferences");
   await mkdir(files.projectFile);
-  await assert.rejects(loadUserPrompt(files.cwd, files.agentDir, true), (error) => {
+  await assert.rejects(loadUserPrompt(files.cwd, files.agentDir), (error) => {
     assert.match(error.message, /无法读取/);
     assert.ok(error.message.includes(files.projectFile));
     return true;

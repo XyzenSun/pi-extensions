@@ -1,6 +1,6 @@
 {
   "name": "@xyzensun/pi-userprompt",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Keep USER.md preferences in request-local user messages across pi conversation compaction",
   "keywords": [

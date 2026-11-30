@@ -24,7 +24,7 @@ pi install ./pi-userprompt
 
 全局文件为 `~/.pi/agent/USER.md`, 项目文件为 `<当前工作目录>/.pi/USER.md`. 文件名区分大小写. 项目文件优先, 只有不存在时才回退到全局文件, 两份不会合并. 项目文件为空时不注入任何内容, 可以用它停用当前项目的全局偏好. 项目查找不会向父目录遍历.
 
-全局目录跟随 pi 的 `PI_CODING_AGENT_DIR` 设置. 项目文件仅在 `ctx.isProjectTrusted()` 为真时读取, 未受信任时使用全局文件. `USER.md` 是本扩展的约定, pi 不会仅因存在这个文件就弹出信任提示; 需要时先通过 `/trust` 信任工作目录, 然后执行 `/reload`.
+全局目录跟随 pi 的 `PI_CODING_AGENT_DIR` 设置. 扩展读取项目 `USER.md` 时无需执行 `/trust`.
 
 文件使用普通 Markdown, 没有 frontmatter 或变量替换:
 
@@ -56,7 +56,7 @@ npm run typecheck
 npm test
 ```
 
-测试使用临时配置目录、真实 pi 扩展加载器、`ExtensionRunner` 和 `SessionManager` 验证 hook 与压缩后的请求投影, 不调用模型 API. 当前在 pi 1.4.0 验证, 保持 TypeScript 源码直接加载, 没有构建步骤.
+测试使用临时配置目录、真实 pi 扩展加载器、`ExtensionRunner` 和 `SessionManager` 验证 hook 与压缩后的请求投影, 不调用模型 API. 开发依赖固定在 pi 1.4.0. 在 pi 1.7.0 上也验证了未受信任目录的项目偏好、全局回退、空项目文件停用和压缩后重新注入. 插件保持 TypeScript 源码直接加载, 没有构建步骤.
 
 ## 发布
 
