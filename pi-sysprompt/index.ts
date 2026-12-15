@@ -1,4 +1,5 @@
 import { win32 } from "node:path";
+import * as PiCodingAgent from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { discoverPresets, isPresetName, loadPreset, type PresetPrompt } from "./presets.ts";
 
@@ -7,8 +8,8 @@ const selectionEntry = "pi-sysprompt:selection";
 const instructionFiles = new Set(["agents.md", "agents.override.md", "claude.md"]);
 
 /** 命令可以从 RPC 调用, 无交互界面时也要让调用方看到错误. */
-function report(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error") {
-  if (ctx.hasUI) ctx.ui.notify(text, level);
+function report(ctx: ExtensionContext | undefined, text: string, level: "info" | "warning" | "error") {
+  if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(text, level);
   else process.stderr.write(`pi-sysprompt: ${text}\n`);
 }
 
@@ -18,17 +19,42 @@ function describeError(error: unknown): string {
 
 /** 预设只影响本次运行的系统提示词, 不改宿主的配置文件和工具集. */
 export default function (pi: ExtensionAPI) {
+  if (typeof pi?.on !== "function" || typeof pi.registerCommand !== "function" ||
+      typeof pi.appendEntry !== "function" || typeof PiCodingAgent.getAgentDir !== "function") {
+    report(undefined, "pi API 不兼容, pi-sysprompt 已停用, 预设未生效. 使用 pi 原有提示词.", "warning");
+    return;
+  }
+
+  let enabled = true;
   let active: { name: string; prompt?: PresetPrompt } | undefined;
 
+  // API 不匹配只影响本扩展. 不覆盖宿主请求, 只报告一次, /reload 后重新检测.
+  function disable(reason: string, ctx: ExtensionContext) {
+    if (!enabled) return;
+    enabled = false;
+    active = undefined;
+    showStatus(ctx);
+    report(ctx, `pi API 不兼容, pi-sysprompt 已停用: ${reason}. 预设未生效, 使用 pi 原有提示词.`, "warning");
+  }
+
   function showStatus(ctx: ExtensionContext) {
-    if (!ctx.hasUI) return;
+    if (!ctx?.hasUI || typeof ctx.ui?.setStatus !== "function") return;
     ctx.ui.setStatus("pi-sysprompt", active ? `sys: ${active.name}${active.prompt ? "" : " (未加载)"}` : undefined);
   }
 
   // 恢复时只认当前分支的最后一次切换. 文件失效时继续排除项目指令, 直到用户显式关闭.
   function restore(ctx: ExtensionContext) {
-    active = undefined;
+    if (!enabled) return;
+    if (typeof ctx?.sessionManager?.getBranch !== "function") {
+      disable("缺少 sessionManager.getBranch", ctx);
+      return;
+    }
     const branch = ctx.sessionManager.getBranch();
+    if (!Array.isArray(branch)) {
+      disable("getBranch 没有返回数组", ctx);
+      return;
+    }
+    active = undefined;
     const saved = [...branch].reverse().find(
       entry => entry.type === "custom" && entry.customType === selectionEntry,
     );
@@ -50,6 +76,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("sys", {
     description: "选择系统提示词预设: /sys [预设名|off]",
     getArgumentCompletions(prefix) {
+      if (!enabled) return null;
       try {
         return [...discoverPresets().keys(), "off"]
           .sort()
@@ -61,6 +88,7 @@ export default function (pi: ExtensionAPI) {
       }
     },
     handler: async (args, ctx) => {
+      if (!enabled) return;
       try {
         let name = args.trim();
         if (!name) {
@@ -86,9 +114,16 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.on("before_agent_start", event => {
-    if (!active) return;
-    const options = event.systemPromptOptions;
+  pi.on("before_agent_start", (event, ctx) => {
+    if (!enabled || !active) return;
+    const options = event?.systemPromptOptions;
+    // 修改前检查实际依赖的字段, 避免先删项目指令再因结构变化中途出错.
+    if (!options || !Array.isArray(options.contextFiles) ||
+        options.contextFiles.some(file => typeof file?.path !== "string") ||
+        typeof options.appendSystemPrompt !== "string" || typeof event.systemPrompt !== "string") {
+      disable("before_agent_start 的提示词结构已变化", ctx);
+      return;
+    }
     options.contextFiles = options.contextFiles.filter(
       file => !instructionFiles.has(win32.basename(file.path).toLowerCase()),
     );
