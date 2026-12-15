@@ -9,7 +9,7 @@ export const SETTINGS_WHITELIST: readonly string[] = [
   "followUpMode", "httpIdleTimeoutMs", "websocketConnectTimeoutMs", "enabledModels",
   "defaultTools", "doubleEscapeAction", "treeFilterMode", "editorPaddingX", "outputPad",
   "autocompleteMaxVisible", "showHardwareCursor", "markdown", "terminal", "images", "tuiMode",
-  "fullscreenExitOutput", "fullscreenScrollbar", "packages",
+  "fullscreenExitOutput", "fullscreenScrollbar", "packages", "otel",
 ];
 
 const whitelist = new Set(SETTINGS_WHITELIST);
