@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import * as PiCodingAgent from "@earendil-works/pi-coding-agent";
 
 export interface PresetPrompt {
   system?: string;
@@ -19,8 +19,10 @@ function isMissing(error: unknown): boolean {
 
 // 个人目录按整个预设覆盖内置目录, 避免把两处互不相关的角色和附加要求混在一起.
 export function discoverPresets(): Map<string, string> {
+  const getAgentDir = (PiCodingAgent as { getAgentDir?: unknown }).getAgentDir;
+  if (typeof getAgentDir !== "function") throw new Error("pi API 不兼容: 缺少 getAgentDir");
   const bundled = fileURLToPath(new URL("./presets/", import.meta.url));
-  const personal = join(getAgentDir(), "system-presets");
+  const personal = join((getAgentDir as () => string)(), "system-presets");
   const directories = new Map<string, string>();
   for (const root of [bundled, personal]) {
     try {
