@@ -28,7 +28,8 @@ export default function (pi: ExtensionAPI) {
   // 恢复时只认当前分支的最后一次切换. 文件失效时继续排除项目指令, 直到用户显式关闭.
   function restore(ctx: ExtensionContext) {
     active = undefined;
-    const saved = ctx.sessionManager.getBranch().findLast(
+    const branch = ctx.sessionManager.getBranch();
+    const saved = [...branch].reverse().find(
       entry => entry.type === "custom" && entry.customType === selectionEntry,
     );
     if (saved?.type === "custom" && isPresetName(saved.data)) {
