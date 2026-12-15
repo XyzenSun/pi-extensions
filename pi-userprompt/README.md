@@ -35,7 +35,7 @@ pi install ./pi-userprompt
 - 不主动展开与当前任务无关的背景.
 ```
 
-扩展在启动、新建、恢复会话和 `/reload` 的 `session_start` hook 中读取文件. 修改、删除或新增文件后执行 `/reload` 生效. 没有文件或正文为空时不注入; 读取出错时报告警告并停用注入, 不沿用旧内容. 扩展不会创建或修改文件.
+扩展在启动、新建、恢复会话和 `/reload` 的 `session_start` hook 中读取文件. 修改、删除或新增文件后执行 `/reload` 生效. 没有文件或正文为空时不注入; 读取出错时报告警告并停用注入, 不沿用旧内容. 如果 pi 的运行时 API 缺少 `getAgentDir`、`session_start` 上下文没有 `cwd` 或 `context` 事件没有 `messages` 数组, 扩展只报告一次并停用自身, 不修改 pi 的请求. 扩展不会创建或修改文件. 插件加载阶段若直接报错, 使用 `pi --no-extensions` 启动后禁用或更新插件.
 
 ## 请求与压缩
 
@@ -56,7 +56,7 @@ npm run typecheck
 npm test
 ```
 
-测试使用临时配置目录、真实 pi 扩展加载器、`ExtensionRunner` 和 `SessionManager` 验证 hook 与压缩后的请求投影, 不调用模型 API. 开发依赖固定在 pi 1.4.0. 在 pi 1.7.0 上也验证了未受信任目录的项目偏好、全局回退、空项目文件停用和压缩后重新注入. 插件保持 TypeScript 源码直接加载, 没有构建步骤.
+测试使用临时配置目录、真实 pi 扩展加载器、`ExtensionRunner` 和 `SessionManager` 验证 hook 与压缩后的请求投影, 不调用模型 API. 开发依赖固定在 pi 1.4.0. 在 pi 1.7.0 上也验证了未受信任目录的项目偏好、全局回退、空项目文件停用和压缩后重新注入. 插件保持 TypeScript 源码直接加载, 没有构建步骤. 运行时兼容性检查按能力而不是版本号判断; 不兼容时只停用本插件.
 
 ## 发布
 
